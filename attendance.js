@@ -1,77 +1,107 @@
-(function() {
-    var U = window.STPUtils;
-    var state = { menuOpen: false };
+(function () {
+  var U = window.STPUtils;
 
-    var listagemAssiduidade = document.getElementById('listagem-assiduidade');
-    if (!listagemAssiduidade) {
-        console.error('Elemento com ID "listagem-assiduidade" não encontrado.');
-        return;
-    }
+  /*
+   * Overtime is not calculated here: the iRH applies its own rules and reports
+   * each day's overtime, so rule changes on their side need no change here.
+   * API: `overtime_seconds` per day (exact). Table fallback: rows tagged
+   * "Horas Extra" -> Horas Cumpridas - 7h40 (minute precision).
+   */
+  var MIN_WORK_SECONDS = 7 * 3600 + 40 * 60;
 
-    var tempoMinimoTrabalho = 7 * 3600 + 40 * 60;
+  /* Days of the attendances page from the iRH API, forwarded by api-hook.js. */
+  var apiDays = null;
 
-    function horaParaSegundos(hora) {
-        var parts = hora.split(':').map(Number);
-        return parts[0] * 3600 + parts[1] * 60 + (parts[2] || 0);
-    }
-
-    function calculateData() {
-        var rows = Array.from(listagemAssiduidade.querySelectorAll('tbody tr'));
-        var horasExtraSeconds = 0;
-        var nIncompleto = 0;
-
-        for (var i = rows.length - 1; i >= 0; i--) {
-            var row = rows[i];
-            var tipo = (row.cells[8] && row.cells[8].textContent.trim()) || '';
-            var horaCumprida = (row.cells[6] && row.cells[6].textContent.trim()) || '';
-            if (!horaCumprida) continue;
-            if (tipo === 'Incompleto') nIncompleto++;
-            if (tipo !== 'Horas Extra') continue;
-            horasExtraSeconds += horaParaSegundos(horaCumprida) - tempoMinimoTrabalho;
-        }
-
-        return { horasExtraSeconds: horasExtraSeconds, nIncompleto: nIncompleto };
-    }
-
-    function renderPanel(panel) {
-        var data = calculateData();
-        var t = U.getTheme();
-
-        U.applyTheme(panel);
-
-        var accentColor = data.horasExtraSeconds >= 0 ? '#4caf50' : '#ff9800';
-        var incompletoColor = data.nIncompleto > 0 ? '#ff5722' : '#4caf50';
-        var incompletoEmoji = data.nIncompleto > 0 ? '🤬' : '😇';
-
-        panel.innerHTML =
-            U.buildHeaderHTML('ass', '📊', 'Assiduidade', state.menuOpen) +
-            '<div style="margin-bottom:12px;">' +
-                '<div style="color:' + t.label + ';font-size:12px;margin-bottom:4px;">🏖️ Horas extra acumuladas</div>' +
-                '<div style="font-size:26px;font-weight:bold;color:' + accentColor + ';">' + U.formatTime(data.horasExtraSeconds) + '</div>' +
-            '</div>' +
-            '<hr style="border:none;border-top:1px solid ' + t.border + ';margin:10px 0;">' +
-            '<div>' +
-                '<div style="color:' + t.label + ';font-size:12px;margin-bottom:4px;">'+incompletoEmoji+' Dias por justificar</div>' +
-                '<div style="font-size:22px;font-weight:bold;color:' + incompletoColor + ';">' + data.nIncompleto + '</div>' +
-            '</div>';
-
-        U.wireMenuEvents(panel, 'ass', state, renderPanel);
-    }
-
-    var panel = U.createPanel('assiduidade-panel');
-    renderPanel(panel);
-
-    /* Re-render when search results change */
-    var observer = new MutationObserver(function() {
-        renderPanel(panel);
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (
+      event.source !== window ||
+      event.origin !== location.origin ||
+      !data ||
+      data.source !== "irh-plus-widget" ||
+      data.type !== "attendances"
+    )
+      return;
+    var body = data.payload.data || data.payload;
+    if (!Array.isArray(body.results)) return;
+    apiDays = body.results.map(function (day) {
+      return {
+        date: day.date,
+        incomplete: !!day.state && day.state.code === "INCOMPLETE",
+        overtimeSeconds: day.overtime_seconds || 0,
+      };
     });
-    observer.observe(listagemAssiduidade, { childList: true, subtree: true });
+  });
 
-    /* Fallback: re-render on search button click */
-    var searchBtn = document.getElementById('pesquisa-assiduidade');
-    if (searchBtn) {
-        searchBtn.addEventListener('click', function() {
-            setTimeout(function() { renderPanel(panel); }, 1500);
-        });
-    }
+  /* Estado text is the state plus optional tags, e.g. "IncompletoAusência", "CompletoHoras Extra". */
+  function daysFromTable(table) {
+    return table.rows.map(function (cells) {
+      var estado = cells[table.cols.estado].textContent.trim();
+      var worked = U.parseDuration(cells[table.cols.horas].textContent);
+      var dmy = /(\d{2})-(\d{2})-(\d{4})/.exec(
+        cells[table.cols.data].textContent,
+      );
+      return {
+        date: dmy ? dmy[3] + "-" + dmy[2] + "-" + dmy[1] : "",
+        incomplete: /^incompleto/i.test(estado),
+        overtimeSeconds:
+          /horas extra/i.test(estado) && worked !== null
+            ? Math.max(0, worked - MIN_WORK_SECONDS)
+            : 0,
+      };
+    });
+  }
+
+  /* Use the API while it describes the table shown (same number of days). */
+  function attendanceDays(table) {
+    return apiDays && apiDays.length === table.rows.length
+      ? apiDays
+      : daysFromTable(table);
+  }
+
+  /* Today is still in progress, so it is never counted as a day to justify. */
+  function calculateData(days) {
+    var horasExtraSeconds = 0;
+    var nIncompleto = 0;
+    var today = U.todayISO();
+
+    days.forEach(function (day) {
+      if (day.incomplete && day.date !== today) nIncompleto++;
+      horasExtraSeconds += day.overtimeSeconds;
+    });
+
+    return { horasExtraSeconds: horasExtraSeconds, nIncompleto: nIncompleto };
+  }
+
+  function renderBody(table) {
+    var data = calculateData(attendanceDays(table));
+    var t = U.getTheme();
+
+    return (
+      U.metricHTML(
+        "Horas extra acumuladas",
+        U.formatTime(data.horasExtraSeconds),
+        t.success,
+      ) +
+      U.metricHTML(
+        "Dias por justificar",
+        data.nIncompleto,
+        data.nIncompleto > 0 ? t.danger : t.success,
+      )
+    );
+  }
+
+  U.registerPanel({
+    id: "assiduidade-panel",
+    prefix: "ass",
+    title: "Assiduidade",
+    detect: function (root) {
+      return U.findTable(root, {
+        data: /^data$/i,
+        horas: /^horas cumpridas$/i,
+        estado: /^estado$/i,
+      });
+    },
+    renderBody: renderBody,
+  });
 })();

@@ -1,13 +1,12 @@
 {
   "name": "irh-plus-widget",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "iRH Plus Widget Extension",
   "license": "ISC",
-  "author": "drajacinta@imed.pt",
+  "author": "firebolas@acin.pt",
   "type": "commonjs",
-  "main": "content.js",
   "scripts": {
-    "build:chrome": "rm -rf manifest.json && cp chrome-manifest.json manifest.json  -f && rm -rf irh-plus-widget-chrome-vx.x.x.zip && zip -r irh-plus-widget-chrome-vx.x.x.zip *  -x \".git\" -x \"ff-manifest.json\" -x \"chrome-manifest.json\" ",
-    "build:firefox": "rm -rf manifest.json && cp ff-manifest.json manifest.json -f && rm -rf irh-plus-widget-firefox-vx.x.x.xpi && zip -r irh-plus-widget-firefox-vx.x.x.xpi *  -x \".git\" -x \"ff-manifest.json\" -x \"chrome-manifest.json\" "
+    "build:chrome": "rm -rf manifest.json && cp chrome-manifest.json manifest.json -f && rm -f irh-plus-widget-chrome-v*.zip && zip -r irh-plus-widget-chrome-v$npm_package_version.zip * -x \"*.zip\" -x \"*.xpi\" -x \"ff-manifest.json\" -x \"chrome-manifest.json\" -x \"package.json\"",
+    "build:firefox": "rm -rf manifest.json && cp ff-manifest.json manifest.json -f && rm -f irh-plus-widget-firefox-v*.xpi && zip -r irh-plus-widget-firefox-v$npm_package_version.xpi * -x \"*.zip\" -x \"*.xpi\" -x \"ff-manifest.json\" -x \"chrome-manifest.json\" -x \"package.json\""
   }
 }

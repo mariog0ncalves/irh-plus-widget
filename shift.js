@@ -1,130 +1,190 @@
-(function() {
-    if ("Notification" in window && Notification.permission === "default") {
-        Notification.requestPermission();
+(function () {
+  if ("Notification" in window && Notification.permission === "default") {
+    Notification.requestPermission();
+  }
+
+  var U = window.STPUtils;
+  var notificationSent = false;
+
+  var DEFAULT_EXPECTED_SECONDS = 7 * 3600 + 40 * 60;
+
+  /*
+   * Today's punches from the iRH API, forwarded by api-hook.js. The dashboard
+   * requests `time-entries?filter[date]=<today>`; the body is
+   * { success, data: { results: [ { date, schedule, intervals: [...] } ] } }.
+   * Each punch is kept as its exact instant (`occurred_at_utc`, with seconds),
+   * so every duration is a plain difference of instants: no rounding to the
+   * minute and no timezone/midnight issues.
+   */
+  var apiDay = null; // { date, expectedSeconds, pairs: [{ entrada: ms, saida: ms|null }] }
+
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (
+      event.source !== window ||
+      event.origin !== location.origin ||
+      !data ||
+      data.source !== "irh-plus-widget" ||
+      data.type !== "time-entries"
+    )
+      return;
+    var body = data.payload.data || data.payload;
+    var today = U.todayISO();
+    var day = (body.results || []).find(function (result) {
+      return result.date === today;
+    });
+    if (!day) return;
+    var minWorkMinutes = day.schedule && day.schedule.min_work_minutes;
+    apiDay = {
+      date: today,
+      expectedSeconds: minWorkMinutes
+        ? minWorkMinutes * 60
+        : DEFAULT_EXPECTED_SECONDS,
+      pairs: (day.intervals || [])
+        .filter(function (interval) {
+          return interval.clock_in;
+        })
+        .map(function (interval) {
+          return {
+            entrada: Date.parse(interval.clock_in.occurred_at_utc),
+            saida: interval.clock_out
+              ? Date.parse(interval.clock_out.occurred_at_utc)
+              : null,
+          };
+        }),
+    };
+  });
+
+  /* Dashboard "Picagens de hoje" (HH:MM only): each row is an Entrada/Saída pair; an open pair has Saída "--:--". */
+  function pairsFromDashboard(table) {
+    var midnight = new Date().setHours(0, 0, 0, 0);
+    function toInstant(cell) {
+      var seconds = U.parseClock(cell.textContent);
+      return seconds === null ? null : midnight + seconds * 1000;
     }
-
-    var U = window.STPUtils;
-    var state = { menuOpen: false };
-    var notificationSent = false;
-
-    var listagemPicagens = document.getElementById('listagem-picagens');
-    if (!listagemPicagens) {
-        console.error('Elemento com ID "listagem-picagens" não encontrado.');
-        return;
-    }
-
-    var totalExpectedSeconds = 7 * 3600 + 40 * 60;
-
-    function calculateWorkedSeconds() {
-        var rows = Array.from(listagemPicagens.querySelectorAll('tbody tr')).reverse();
-        var totalSeconds = 0;
-        var entradaSeconds = 0;
-        var interpretedTypes = [];
-
-        rows.forEach(function(row) {
-            var tds = row.querySelectorAll('td');
-            if (tds.length < 4) return;
-
-            var timeString = tds[2].textContent.trim();
-            var type = tds[3].textContent.trim();
-            if (!timeString) return;
-
-            var parts = timeString.split(':').map(Number);
-            var currentSeconds = parts[0] * 3600 + parts[1] * 60 + parts[2];
-
-            if (type === '-') {
-                for (var i = interpretedTypes.length - 1; i >= 0; i--) {
-                    var prevType = interpretedTypes[i];
-                    if (prevType === 'Entrada') { type = 'Saída'; break; }
-                    else if (prevType === 'Saída') { type = 'Entrada'; break; }
-                }
-                if (type === '-') type = 'Entrada';
-            }
-
-            interpretedTypes.push(type);
-
-            if (type === 'Entrada') {
-                entradaSeconds = currentSeconds;
-            } else if (type === 'Saída' && entradaSeconds > 0) {
-                totalSeconds += currentSeconds - entradaSeconds;
-                entradaSeconds = 0;
-            }
-        });
-
-        if (entradaSeconds > 0) {
-            var now = new Date();
-            totalSeconds += (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) - entradaSeconds;
-        }
-
-        return totalSeconds;
-    }
-
-    function buildStatusHTML(remainingSeconds) {
-        var now = new Date();
-        var currentTimeInSeconds = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
-        var t = U.getTheme();
-
-        if (remainingSeconds > 0) {
-            var estimatedExitTimeString = U.formatTime((currentTimeInSeconds + remainingSeconds) % 86400);
-            return {
-                accentColor: '#ff9800',
-                html:
-                    '<div style="margin-bottom:8px;color:' + t.label + ';font-size:12px;">Tempo restante</div>' +
-                    '<div style="font-size:22px;font-weight:bold;color:#ff9800;">' + U.formatTime(remainingSeconds) + '</div>' +
-                    '<div style="margin-top:10px;color:' + t.label + ';font-size:12px;">Horário estimado saída</div>' +
-                    '<div style="font-size:18px;font-weight:bold;color:' + t.text + ';">' + estimatedExitTimeString + '</div>'
-            };
-        }
-
-        if (!notificationSent && "Notification" in window && Notification.permission === "granted") {
-            var n = new Notification("Turno completo", {
-                body: "Já completaste as 7h40 de trabalho.",
-                icon: "https://irh.pt/media/favicon.png"
-            });
-            n.onclick = function() { window.focus(); };
-        }
-        notificationSent = true;
-
+    return table.rows
+      .map(function (cells) {
         return {
-            accentColor: '#4caf50',
-            html:
-                '<div style="margin-bottom:8px;color:' + t.label + ';font-size:12px;">Tempo excedido</div>' +
-                '<div style="font-size:22px;font-weight:bold;color:#4caf50;">+' + U.formatTime(Math.abs(remainingSeconds)) + '</div>'
+          entrada: toInstant(cells[table.cols.entrada]),
+          saida: toInstant(cells[table.cols.saida]),
         };
+      })
+      .filter(function (pair) {
+        return pair.entrada !== null;
+      });
+  }
+
+  /*
+   * Prefer the API (exact seconds) while it still describes what the table
+   * shows; if a new punch appears in the table first, use the table until the
+   * API is fetched again.
+   */
+  function dashboardSource(table) {
+    var htmlPairs = pairsFromDashboard(table);
+    if (
+      apiDay &&
+      apiDay.date === U.todayISO() &&
+      apiDay.pairs.length === htmlPairs.length
+    )
+      return apiDay;
+    return { pairs: htmlPairs, expectedSeconds: DEFAULT_EXPECTED_SECONDS };
+  }
+
+  /** Worked time in ms: closed intervals + the open one up to `now`. */
+  function workedMs(pairs, now) {
+    return pairs.reduce(function (total, pair) {
+      return (
+        total +
+        Math.max(0, (pair.saida === null ? now : pair.saida) - pair.entrada)
+      );
+    }, 0);
+  }
+
+  /** Instant -> local wall clock "HH:MM:SS". */
+  function clockOf(ms) {
+    var d = new Date(ms);
+    return U.formatTime(
+      d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(),
+    );
+  }
+
+  function buildStatusHTML(remainingSeconds, estimatedExitMs) {
+    var t = U.getTheme();
+
+    if (remainingSeconds > 0) {
+      var estimatedExitTimeString = clockOf(estimatedExitMs);
+      return {
+        accentColor: t.warning,
+        html:
+          U.metricHTML(
+            "Tempo restante",
+            U.formatTime(remainingSeconds),
+            t.warning,
+          ) + U.metricHTML("Saída estimada", estimatedExitTimeString),
+      };
     }
 
-    function renderPanel(panel) {
-        var totalSeconds = calculateWorkedSeconds();
-        var remainingSeconds = totalExpectedSeconds - totalSeconds;
-        var status = buildStatusHTML(remainingSeconds);
-        var progressPercent = Math.min(100, Math.round(totalSeconds / totalExpectedSeconds * 100));
-        var t = U.getTheme();
-
-        U.applyTheme(panel);
-
-        panel.innerHTML =
-            U.buildHeaderHTML('stp', '🕐', 'Turno', state.menuOpen) +
-            '<div style="margin-bottom:12px;">' +
-                '<div style="color:' + t.label + ';font-size:12px;margin-bottom:4px;">Horas cumpridas</div>' +
-                '<div style="font-size:26px;font-weight:bold;color:' + t.text + ';">' + U.formatTime(totalSeconds) + '</div>' +
-                '<div style="margin-top:4px;height:4px;border-radius:2px;background:' + t.track + ';overflow:hidden;">' +
-                    '<div style="height:100%;width:' + progressPercent + '%;background:' + status.accentColor + ';border-radius:2px;"></div>' +
-                '</div>' +
-            '</div>' +
-            '<hr style="border:none;border-top:1px solid ' + t.border + ';margin:10px 0;">' +
-            status.html;
-
-        U.wireMenuEvents(panel, 'stp', state, renderPanel);
+    if (
+      !notificationSent &&
+      "Notification" in window &&
+      Notification.permission === "granted"
+    ) {
+      var n = new Notification("Turno completo", {
+        body: "Já completaste as 7h40 de trabalho.",
+        icon: location.origin + "/favicon.ico",
+      });
+      n.onclick = function () {
+        window.focus();
+      };
     }
+    notificationSent = true;
 
-    var panel = U.createPanel('shift-timer-panel');
-    renderPanel(panel);
+    return {
+      accentColor: t.success,
+      html: U.metricHTML(
+        "Tempo excedido",
+        "+" + U.formatTime(Math.abs(remainingSeconds)),
+        t.success,
+      ),
+    };
+  }
 
-    panel._refreshTimer = setInterval(function() {
-        if (!document.getElementById('shift-timer-panel')) {
-            clearInterval(panel._refreshTimer);
-            return;
-        }
-        renderPanel(panel);
-    }, 1000);
+  function renderBody(source) {
+    var now = Date.now();
+    var totalExpectedSeconds = source.expectedSeconds;
+    var worked = workedMs(source.pairs, now);
+    var totalSeconds = Math.floor(worked / 1000);
+    var remainingSeconds = totalExpectedSeconds - totalSeconds;
+    /* With an open interval this equals last entrada + (expected - closed intervals): fixed to the second. */
+    var estimatedExitMs = now + (totalExpectedSeconds * 1000 - worked);
+    var status = buildStatusHTML(remainingSeconds, estimatedExitMs);
+    var progressPercent = Math.min(
+      100,
+      Math.round((totalSeconds / totalExpectedSeconds) * 100),
+    );
+
+    return (
+      U.metricHTML(
+        "Horas cumpridas",
+        U.formatTime(totalSeconds),
+        null,
+        U.progressHTML(progressPercent, status.accentColor),
+      ) + status.html
+    );
+  }
+
+  U.registerPanel({
+    id: "shift-timer-panel",
+    prefix: "stp",
+    title: "Turno",
+    detect: function (root) {
+      var dashboard = U.findTable(root, {
+        entrada: /^entrada$/i,
+        saida: /^saída$/i,
+        horas: /^horas cumpridas$/i,
+      });
+      return dashboard && dashboardSource(dashboard);
+    },
+    renderBody: renderBody,
+  });
 })();
