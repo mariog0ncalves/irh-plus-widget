@@ -89,7 +89,7 @@ npm run build:firefox
 
 ## 🧑‍💻 Author
 
-Made with ❤️ by **firebolas@acin.pt**
+Made with ❤️ by **fire.bolas@irh.pt**
 
 ---
 
